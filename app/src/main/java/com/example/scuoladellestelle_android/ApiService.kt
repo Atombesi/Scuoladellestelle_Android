@@ -28,6 +28,9 @@ object ApiService {
         .build()
 
     private var webSocket: WebSocket? = null
+    private var connessioneAutenticata = false
+    // Foglio da inviare dopo la riconnessione
+    private var foglioInAttesaDiInvio: String? = null
 
     // TABLET-ANDROID-01: ogni tentativo possiede un solo timeout attivo.
     private var timeoutConnessione: Job? = null
@@ -75,6 +78,7 @@ object ApiService {
 
         // TABLET-ANDROID-01: il parametro notaUtente resta per compatibilità,
         // ma la nota locale non viene inviata nel primo HANDSHAKE.
+        connessioneAutenticata = false
         timeoutConnessione?.cancel()
         webSocket?.close(1000, "Reset")
         webSocket = null
@@ -84,7 +88,10 @@ object ApiService {
 
         // 🎯 Estrazione e memorizzazione immediata dell'ID hardware reale del tablet
         idDispositivoSessione = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "unknown_tablet"
+        apriWebSocket()
+    }
 
+    private fun apriWebSocket() {
         val urlWebSocket = NetworkConfig.BASE_URL.replace("http://", "ws://")
         val richiesta = Request.Builder().url(urlWebSocket).build()
 
@@ -112,6 +119,7 @@ object ApiService {
                 scope.launch {
                     // TABLET-ANDROID-01: preserva il messaggio della chiusura controllata.
                     if (this@ApiService.webSocket !== webSocket) return@launch
+                    connessioneAutenticata = false
                     timeoutConnessione?.cancel()
                     onConnessioneStabilità?.invoke(false, "Connessione interrotta dal server PC.")
 
@@ -123,6 +131,7 @@ object ApiService {
                 scope.launch {
                     // TABLET-ANDROID-01: un vecchio socket non altera il tentativo corrente.
                     if (this@ApiService.webSocket !== webSocket) return@launch
+                    connessioneAutenticata = false
                     timeoutConnessione?.cancel()
                     onConnessioneStabilità?.invoke(false, "Server non raggiungibile. Verifica IP e porta.")
 
@@ -166,7 +175,18 @@ object ApiService {
 
                 // TABLET-ANDROID-01: il socket resta aperto mentre la UI raccoglie la nota.
                 "HANDSHAKE_REGISTRATION_REQUIRED" -> {
+
                     timeoutConnessione?.cancel()
+
+                    if (foglioInAttesaDiInvio != null) {
+
+                        disconnettiConMessaggio(
+                            "Il dispositivo non risulta più registrato sul server."
+                        )
+
+                        return
+                    }
+
                     onIdentificazioneRichiesta?.invoke(
                         json.optString("messaggio", "Inserisci una nota identificativa.")
                     )
@@ -178,12 +198,28 @@ object ApiService {
                 }
 
                 "HANDSHAKE_OK" -> {
+                    connessioneAutenticata = true
                     val nomeAssegnato = json.optString("nome_dispositivo", "Tablet Registrato")
                     // TABLET-ANDROID-04: conserva il dato e notifica la UI sul dispatcher principale.
                     nomeDispositivo = nomeAssegnato
                     onNomeDispositivoRicevuto?.invoke(nomeAssegnato)
                     onConnessioneStabilità?.invoke(true, "Connesso: $nomeAssegnato")
+// Se la connessione è stata aperta per inviare un foglio
+                    val foglioDaInviare = foglioInAttesaDiInvio
 
+                    if (foglioDaInviare != null) {
+
+                        foglioInAttesaDiInvio = null
+
+                        timeoutConnessione?.cancel()
+                        timeoutConnessione = null
+
+                        invioFoglioInCorso = false
+
+                        inviaFoglioCompilatoAlPC(foglioDaInviare)
+
+                        return
+                    }
                     // 🎯 LA MODIFICA: Componiamo un JSON strutturato inserendo sia il type sia l'id hardware reale del tablet!
                     Log.d(TAG, "🚀 Handshake Approvato. Richiedo l'elenco fogli trasmettendo l'ID hardware...")
                     val comandoConElencoEId = JSONObject().apply {
@@ -292,23 +328,44 @@ object ApiService {
             webSocket?.send(comandoJson)
         }
     }
+    private fun riconnettiPerInvioFoglio(comandoJson: String) {
 
+        foglioInAttesaDiInvio = comandoJson
+
+        connessioneAutenticata = false
+
+        timeoutConnessione?.cancel()
+        timeoutInvioFoglio?.cancel()
+
+        invioFoglioInCorso = true
+
+        val vecchioSocket = webSocket
+        webSocket = null
+        vecchioSocket?.cancel()
+
+        elencoGiaArrivato = false
+
+        apriWebSocket()
+    }
     fun inviaFoglioCompilatoAlPC(comandoJson: String) {
 
-        // Impedisce un secondo invio mentre si attende la risposta
         if (invioFoglioInCorso) return
 
         val socketCorrente = webSocket
 
-        if (socketCorrente == null) {
-            onErroreInvioFoglio?.invoke("Server non collegato. Riprovare l'invio.")
+        // Se non siamo collegati, tentiamo la riconnessione
+        if (!connessioneAutenticata || socketCorrente == null) {
+            riconnettiPerInvioFoglio(comandoJson)
             return
         }
 
         val inviato = socketCorrente.send(comandoJson)
 
         if (!inviato) {
-            onErroreInvioFoglio?.invoke("Impossibile inviare i dati al server.")
+            connessioneAutenticata = false
+            onErroreInvioFoglio?.invoke(
+                "Impossibile inviare i dati al server. Riprovare l'invio."
+            )
             return
         }
 
@@ -321,7 +378,9 @@ object ApiService {
             delay(8000)
 
             if (invioFoglioInCorso) {
+
                 invioFoglioInCorso = false
+                connessioneAutenticata = false
 
                 onErroreInvioFoglio?.invoke(
                     "Il server non ha confermato il salvataggio dei dati. Riprovare l'invio."
@@ -333,13 +392,21 @@ object ApiService {
 
         if (!invioFoglioInCorso) return
 
+        val riconnessioneInCorso = foglioInAttesaDiInvio != null
+
         timeoutInvioFoglio?.cancel()
         timeoutInvioFoglio = null
+
+        foglioInAttesaDiInvio = null
         invioFoglioInCorso = false
 
-        onErroreInvioFoglio?.invoke(
+        val messaggio = if (riconnessioneInCorso) {
+            "Impossibile ristabilire la connessione con il server."
+        } else {
             "Connessione interrotta. Il server non ha confermato il salvataggio dei dati."
-        )
+        }
+
+        onErroreInvioFoglio?.invoke(messaggio)
     }
 
     /**
@@ -347,11 +414,13 @@ object ApiService {
      */
     private fun disconnettiConMessaggio(messaggioUtente: String) {
         // TABLET-ANDROID-01: evita che il timeout sovrascriva l'esito del server.
+        connessioneAutenticata = false
         timeoutConnessione?.cancel()
         webSocket?.close(1000, "Chiusura controllata")
         webSocket = null
         scope.launch {
             onConnessioneStabilità?.invoke(false, messaggioUtente)
+            interrompiInvioFoglio()
         }
     }
     fun eseguiPingDiVerifica() {
