@@ -48,6 +48,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,6 +63,27 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun contaElcarSenzaTotali(jsonFoglio: String): Int {
+
+    val root = JSONObject(jsonFoglio)
+    val voci = root.optJSONArray("VociDiUnFoglio") ?: return 0
+
+    var conteggio = 0
+
+    for (i in 0 until voci.length()) {
+
+        val voce = voci.getJSONObject(i)
+
+        val tot1 = voce.optInt("TOT1", 0)
+        val tot2 = voce.optInt("TOT2", 0)
+
+        if (tot1 == 0 && tot2 == 0) {
+            conteggio++
+        }
+    }
+
+    return conteggio
+}
 @Composable
 fun SchermataOperatore() {
     var isConnected by remember { mutableStateOf(false) }
@@ -571,6 +594,7 @@ fun SchermataOperatore() {
 
     // 🎯 NUOVO POPUP DI SICUREZZA PER L'INVIO DEI DATI COMPILATI AL SERVER PC WINDOWS
     if (showConfermaInvioDialog) {
+        val numeroElcar = contaElcarSenzaTotali(jsonFoglioSelezionato!!)
         AlertDialog(
             onDismissRequest = { showConfermaInvioDialog = false },
             title = {
@@ -582,11 +606,25 @@ fun SchermataOperatore() {
                 )
             },
             text = {
-                Text(
-                    text = "Vuoi inviare il foglio compilato al Server?",
-                    fontSize = 14.sp,
-                    color = Color(0xFF344054)
-                )
+                Column {
+                    Text(
+                        text = "Vuoi inviare il foglio compilato al Server?",
+                        fontSize = 14.sp,
+                        color = Color(0xFF344054)
+                    )
+
+                    if (numeroElcar > 0) {
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Text(
+                            text = "Attenzione: trovati $numeroElcar quesiti ELCAR con entrambi i totali a zero.",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFB42318)
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(
