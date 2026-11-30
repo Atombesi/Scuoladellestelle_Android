@@ -32,6 +32,15 @@ object ApiService {
     // TABLET-ANDROID-01: ogni tentativo possiede un solo timeout attivo.
     private var timeoutConnessione: Job? = null
 
+    // Timeout per la conferma di salvataggio del foglio
+    private var timeoutInvioFoglio: Job? = null
+
+    // Indica che siamo in attesa della conferma del server
+    private var invioFoglioInCorso = false
+
+    // Notifica alla UI un problema durante l'invio
+    var onErroreInvioFoglio: ((String) -> Unit)? = null
+
     // 🎯 Bandiera di controllo hardware per il Timeout di sicurezza
     private var elencoGiaArrivato = false
 
@@ -105,6 +114,8 @@ object ApiService {
                     if (this@ApiService.webSocket !== webSocket) return@launch
                     timeoutConnessione?.cancel()
                     onConnessioneStabilità?.invoke(false, "Connessione interrotta dal server PC.")
+
+                    interrompiInvioFoglio()
                 }
             }
 
@@ -114,6 +125,8 @@ object ApiService {
                     if (this@ApiService.webSocket !== webSocket) return@launch
                     timeoutConnessione?.cancel()
                     onConnessioneStabilità?.invoke(false, "Server non raggiungibile. Verifica IP e porta.")
+
+                    interrompiInvioFoglio()
                 }
             }
         })
@@ -225,9 +238,20 @@ object ApiService {
 
                 "FOGLIO_RICEVUTO" -> {
                     try {
-                        val stringaOggettoDati = json.getJSONObject("dati").toString()
+                        val dati = json.getJSONObject("dati")
+
+                        // Verifica la conferma di salvataggio
+                        if (dati.optString("stato") == "OK_SALVATO") {
+                            timeoutInvioFoglio?.cancel()
+                            timeoutInvioFoglio = null
+                            invioFoglioInCorso = false
+                        }
+
+                        val stringaOggettoDati = dati.toString()
+
                         Log.d(TAG, "🟢 SUCCESS! I byte del foglio sono entrati nel telefono.")
                         onContenutoFoglioRicevuto?.invoke(stringaOggettoDati)
+
                     } catch (ex: Exception) {
                         Log.e(TAG, "Errore estrazione testo del foglio: ${ex.message}")
                         onContenutoFoglioRicevuto?.invoke("ERRORE")
@@ -267,6 +291,55 @@ object ApiService {
         CoroutineScope(Dispatchers.IO).launch {
             webSocket?.send(comandoJson)
         }
+    }
+
+    fun inviaFoglioCompilatoAlPC(comandoJson: String) {
+
+        // Impedisce un secondo invio mentre si attende la risposta
+        if (invioFoglioInCorso) return
+
+        val socketCorrente = webSocket
+
+        if (socketCorrente == null) {
+            onErroreInvioFoglio?.invoke("Server non collegato. Riprovare l'invio.")
+            return
+        }
+
+        val inviato = socketCorrente.send(comandoJson)
+
+        if (!inviato) {
+            onErroreInvioFoglio?.invoke("Impossibile inviare i dati al server.")
+            return
+        }
+
+        invioFoglioInCorso = true
+
+        timeoutInvioFoglio?.cancel()
+
+        timeoutInvioFoglio = scope.launch {
+
+            delay(8000)
+
+            if (invioFoglioInCorso) {
+                invioFoglioInCorso = false
+
+                onErroreInvioFoglio?.invoke(
+                    "Il server non ha confermato il salvataggio dei dati. Riprovare l'invio."
+                )
+            }
+        }
+    }
+    private fun interrompiInvioFoglio() {
+
+        if (!invioFoglioInCorso) return
+
+        timeoutInvioFoglio?.cancel()
+        timeoutInvioFoglio = null
+        invioFoglioInCorso = false
+
+        onErroreInvioFoglio?.invoke(
+            "Connessione interrotta. Il server non ha confermato il salvataggio dei dati."
+        )
     }
 
     /**

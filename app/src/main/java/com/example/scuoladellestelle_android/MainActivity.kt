@@ -112,6 +112,25 @@ fun SchermataOperatore() {
     var showConfermaDialog by remember { mutableStateOf(false) }
     var idDaScaricareTpc by remember { mutableStateOf<Int?>(null) }
     var showConfermaInvioDialog by remember { mutableStateOf(false) }
+
+    var erroreInvioFoglio by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(Unit) {
+
+        val callbackErrore: (String) -> Unit = { messaggio ->
+            isLoading = false
+            statusMessage = messaggio
+            erroreInvioFoglio = messaggio
+        }
+
+        ApiService.onErroreInvioFoglio = callbackErrore
+
+        onDispose {
+            if (ApiService.onErroreInvioFoglio === callbackErrore) {
+                ApiService.onErroreInvioFoglio = null
+            }
+        }
+    }
     // 🎯 VARIABILE AGGIUNTA PER IL POPUP DI ANNULLAMENTO
     var showConfermaInterrompiDialog by remember { mutableStateOf(false) }
 
@@ -523,7 +542,32 @@ fun SchermataOperatore() {
 
 
 
-
+    if (erroreInvioFoglio != null) {
+        AlertDialog(
+            onDismissRequest = {
+                erroreInvioFoglio = null
+            },
+            title = {
+                Text(
+                    text = "Invio non confermato",
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFB42318)
+                )
+            },
+            text = {
+                Text(erroreInvioFoglio.orEmpty())
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        erroreInvioFoglio = null
+                    }
+                ) {
+                    Text("OK")
+                }
+            }
+        )
+    }
 
     // 🎯 NUOVO POPUP DI SICUREZZA PER L'INVIO DEI DATI COMPILATI AL SERVER PC WINDOWS
     if (showConfermaInvioDialog) {
@@ -559,8 +603,8 @@ fun SchermataOperatore() {
                             put("id_foglio", rootObj.optInt("ID_Foglio"))
                             put("dati", rootObj)
                         }
-                        ApiService.inviaComandoAlPC(pacchettoDiRitorno.toString())
-                        statusMessage = "Dati spinti in rete verso il PC Windows."
+                        statusMessage = "In attesa della conferma del server..."
+                        ApiService.inviaFoglioCompilatoAlPC(pacchettoDiRitorno.toString())
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF12B76A)) // Verde operativo
                 ) {
