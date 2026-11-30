@@ -139,6 +139,18 @@ object ApiService {
             val json = JSONObject(testoGrezzo)
 
             when (json.optString("type")) {
+                "PING_CLIENT" -> {
+                    val requestId = json.getString("request_id")
+
+                    val risposta = JSONObject().apply {
+                        put("type", "PONG_CLIENT")
+                        put("request_id", requestId)
+                    }
+
+                    webSocket?.send(risposta.toString())
+                    Log.d(TAG, "PONG_CLIENT inviato al PC. Request ID: $requestId")
+                }
+
                 // TABLET-ANDROID-01: il socket resta aperto mentre la UI raccoglie la nota.
                 "HANDSHAKE_REGISTRATION_REQUIRED" -> {
                     timeoutConnessione?.cancel()
